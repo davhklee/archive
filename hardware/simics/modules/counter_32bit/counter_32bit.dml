@@ -1,0 +1,88 @@
+/*
+ * Behavior Simics model of a 32-bit free-running up-counter.
+ * Increments COUNT on each rising edge of the clk signal port while enabled
+ * (cycle-based clock pin, analogous to FPGA posedge clk).
+ * 
+ * Register map (little-endian, 32-bit accesses):
+ * 0x00    COUNT    Current count (R/W preload)
+ * 0x04    CTRL     Control: [0]=EN, [1]=SOFT_RST (W1P, clears COUNT)
+ * 
+ * Ports:
+ *     clk    Input clock pin (signal) - count on rising edge
+ */
+
+dml 1.4;
+
+device counter_32bit;
+
+param desc = "32-bit edge-driven up-counter";
+param documentation =
+    "Behavioral model of a 32-bit free-running up-counter that increments "
+  + "by one on each rising edige of the clk signal port while CTRL.EN is set. "
+  + "Drive clk from a PLL or other signal initiator (e.g. pll_clock_gen). "
+  + "Soft-reset clears COUNT.";
+
+import "utility.dml";
+import "simics/devs/signal.dml";
+
+bank regs {
+
+    register COUNT size 4 @ 0x0000 {
+        param documentation =
+            "32-bit count value. Reading returns the current count. "
+          + "Writing preloads the counter.";
+    }
+
+    register CTRL size 4 @ 0x0004 is write {
+        param documentation =
+            "Control register. Bit 0 (EN) gates counting on clk edges. "
+          + "Bit 1 (SOFT_RST) is write-1-to-pulse: writing 1 clears COUNT "
+          + "and does not stick in the register.";
+        param init_val = 0x1;
+
+        method write(uint64 value) {
+            this.val = value & 0x1;
+
+            if ((value & 0x2) != 0) {
+                COUNT.val = 0;
+                log info, 2: "soft reset: COUNT cleared";
+            }
+
+            log info, 2: "CTRL.EN=%u", this.EN.val;
+        }
+
+        field EN       @ [0];
+        field SOFT_RST @ [1];
+    }
+
+}
+
+/// Cycle-based clock input pin. Rising edge increments COUNT when enabled.
+port clk {
+    param desc = "Clock input (rising-edge sensitive)";
+
+    saved uint64 level = 0;
+
+    implement signal {
+        method signal_raise() {
+            level = 1;
+            if (regs.CTRL.EN.val != 0) {
+                regs.COUNT.val = (regs.COUNT.val + 1) & 0xffffffff;
+                log info, 4: "clk rising edge: COUNT=0x%x", regs.COUNT.val;
+            }
+        }
+
+        method signal_lower() {
+            level = 0;
+            log info, 4: "clk falling edge";
+        }
+    }
+}
+
+method soft_reset() {
+    default();
+    regs.COUNT.val = 0;
+    regs.CTRL.val = 0x1;
+    clk.level = 0;
+}
+

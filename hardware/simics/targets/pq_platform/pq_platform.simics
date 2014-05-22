@@ -1,0 +1,18 @@
+# Combined platform: counter_32bit, pll_clock_gen, pq_crypto
+#
+# Instantiates all three modules. PLL free-runs into the counter so
+# hardware timekeeping continues while Simics is running. Use COUNT
+# deltas (see measure_crypto.py) to time ML-DSA / ML-KEM operations.
+# 
+# Launch from the Simics project root:
+#   ./simics targets/pq_platform/pq_platform.simics
+# 
+# Simulation starts continuously: Ctrl-C returns to the prompt.
+
+run-command-file "targets/pq_platform/pq_platform-setup.simics"
+
+@print("Starting continuous simulation (PLL + counter keep ticking). Ctrl-C to stop.")
+@print("")
+
+run
+

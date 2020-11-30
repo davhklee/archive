@@ -1,0 +1,236 @@
+/*
+ * Configurable behavioral PLL / clock generator.
+ * Posts cycle-based events on the device queue and drives a signal clock pin
+ * (raise + lower pulse per output period) connected to a consumer such as counter_32bit.clk
+ * 
+ * Output frequency:
+ *     F_out = ref_freq_hz * FB_DIV / (REF_DIV * OUT_DIV)    (normal)
+ *     F_out = ref_freq_hz                                   (BYPASS)
+ * 
+ * Period in simulation cycles (assumes queue clock Hz == ref_freq_hz):
+ *     cycles = round(ref_freq_hz / F_out), clamped to >= 1
+ * 
+ * Register map (little-endian, 32-bit accesses):
+ *     0x00 CTRL        [0]=EN, [1]=BYPASS
+ *     0x04 REF_DIV     Reference divider R (>=1)
+ *     0x08 FB_DIV      Feedback multiplier N (>=1)
+ *     0x0C OUT_DIV     Output post-divider M (>=1)
+ *     0x10 STATUS      [0]=LOCK (RO)
+ *     0x14 PERIOD      Cycles between rising edges (RO diagnostic)
+ * 
+ * Connects:
+ *     clk_out          Output clock pin (signal) - eg [counter, "clk"]
+ * 
+ * Attributes:
+ *     ref_freq_hz      Reference frequency in Hz (default 1e9)
+ */
+
+dml 1.4
+
+device pll_clock_gen;
+
+param desc = "Configurable PLL clock generator";
+param documentation =
+    "Behavioral PLL that generates a cycle-timed clock on clk_out. "
+  + "Configure REF_DIV, FB_DIV, and OUT_DIV (and ref_freq_hz) to set "
+  + "F_out = ref_freq_hz * FB_DIV / (REF_DIV * OUT_DIV). Connect queue to "
+  + "a Simics clock, and clk_out to a signal port such as counter_32bit.clk";
+
+import "utility.dml"
+import "simics/devs/signal.dml"
+
+/// Default reference: 1 GHz (match a 1000 MHz Simics clock).
+constant DEFAULT_REF_HZ = 1000000000.0;
+
+/// Default OUT_DIV for 1 kHz output from 1 GHz (1 ms period).
+constant DEFAULT_OUT_DIV = 1000000;
+
+attribute ref_freq_hz is double_attr {
+    param documentation =
+        "PLL reference frequency in Hz. Should match the intent of the "
+      +  "simulation clock that owns this device's queue.";
+    param initiate_val = DEFAULT_REF_HZ;
+}
+
+connect clk_out {
+    param documentation =
+        "Output clock pin. Connect to a port implementing the signal "
+      + "interface (for example [counter, \"clk\"])";
+    param configuration = "optional";
+    interface signal;
+}
+
+saved uint64 clk_high = 0;
+
+bank regs {
+
+    register CTRL size 4 @ 0x0000 is write {
+        param documentation =
+            "Bit 0 (EN) enables output clock generation. "
+          + "Bit 1 (BYPASS) forces F_out = ref_freq_hz (ignores dividers).";
+        param init_val = 0x1;
+    
+        method write(uint64 value) {
+            this.val = value & 0x3;
+            restart_output();
+            log info, 2: "CTRL write: EN=%u BYPASS=%u",
+                this.EN.val, this.BYPASS.val;
+        }
+    
+        field EN     @ [0];
+        field BYPASS @ [1];
+    }
+    
+    register REF_DIV size 4 @ 0x0004 is write {
+        param documentation = "Reference divider R (stored value < 1 treated as 1).";
+        param init_val = 1;
+    
+        method write(uint64 value) {
+            this.val = value;
+            restart_output();
+        }
+    }
+    
+    register FB_DIV size 4 @ 0x0008 is write {
+        param documentation = "Feedback multiplier N (stored value < 1 treated as 1).";
+        param init_val = 1;
+    
+        method write(uint64 value) {
+            this.val = value;
+            restart_output();
+        }
+    }
+    
+    register OUT_DIV size 4 @ 0x000C is write {
+        param documentation =
+            "Output post-divider M (stored value < 1 treated as 1). "
+          + "Default yields 1 kHz from a 1GHz reference.";
+        param init_val = 1;
+    
+        method write(uint64 value) {
+            this.val = value;
+            restart_output();
+        }
+    }
+    
+    register STATUS size 4 @ 0x0010 is write {
+        param documentation = "Bit 0 (LOCK): PLL locked / ooutput running (read-only).";
+        field LOCK @ [0];
+    
+        method write(uint64 value) {
+            // Ignore software writes; updated by the model.
+        }
+    }
+    
+    register PERIOD size 4 @ 0x0014 is write {
+        param documentation =
+            "Diagnostic: simulation cycles between rising edges on clk_out "
+          + "(read-only).";
+    
+        method write(uint64 value) {
+            // Ignore software writes; updated by the model.
+        }
+    }
+
+}
+
+event edge is simple_cycle_event {
+    method event() {
+        pulse_clock();
+        if (regs.CTRL.EN.val != 0) {
+            local uint64 period = regs.PERIOD.val;
+            if (period < 1)
+                period = 1;
+            this.post(period);
+        }
+    }
+}
+
+method div_or_one(uint64 v) -> (uint64) {
+    if (v < 1)
+        return 1;
+    return v;
+}
+
+method compute_fout_hz() -> (double) {
+    if (regs.CTRL.BYPASS.val != 0)
+        return ref_freq_hz.val;
+
+    local uint64 r = div_or_one(regs.REF_DIV.val);
+    local uint64 n = div_or_one(regs.FB_DIV.val);
+    local uint64 m = div_or_one(regs.OUT_DIV.val);
+    return ref_freq_hz.val * cast(n, double) / (cast(r, double) * cast(m, double));
+}
+
+method compute_period_cycles() -> (uint64) {
+    local double f_out = compute_fout_hz();
+    if (f_out <= 0.0)
+        return 1;
+
+    // Queue clock frequency should match ref_freq_hz (see device docs).
+    local uint64 cycles = cast((ref_freq_hz.val / f_out) + 0.5, uint64);
+    if (cycles < 1)
+        cycles = 1;
+    return cycles;
+}
+
+method pulse_clock() {
+    if (clk_out.obj == NULL)
+        return;
+
+    // Rising then falling edge in one sim step (valid per signal iface rules).
+    clk_out.signal.signal_raise();
+    clk_high = 1;
+    clk_out.signal.signal_lower();
+    clk_high = 0;
+}
+
+method force_clk_low() {
+    if (clk_high != 0 && clk_out.obj != NULL && SIM_object_is_configured(dev.obj)) {
+        clk_out.signal.signal_lower();
+    }
+    clk_high = 0;
+}
+
+method restart_output() {
+    edge.remove();
+    force_clk_low();
+    
+    if (regs.CTRL.EN.val == 0) {
+        regs.STATUS.val = 0;
+        regs.PERIOD.val = 0;
+        log info, 2: "PLL output stopped";
+        return;
+    }
+    
+    local uint64 period = compute_period_cycles();
+    regs.PERIOD.val = period;
+    regs.STATUS.val = 0x1;  // LOCK
+    
+    // Do not touch peer signal interfaces until the object is configured.
+    if (!SIM_object_is_configured(dev.obj))
+        return;
+    
+    edge.post(period);
+    log info, 2: "PLL restart: F_out=%.6f Hz, period=%u cycles, LOCK=1", compute_fout_hz(), period;
+}
+
+method post_init() {
+    if (regs.CTRL.EN.val != 0)
+        restart_output();
+}
+
+method soft_reset() {
+    default();
+    edge.remove();
+    force_clk_low();
+    regs.CTRL.val = 0x1;
+    regs.REF_DIV.val = 0x1;
+    regs.FB_DIV.val = 0x1;
+    regs.OUT_DIV.val = DEFAULT_OUT_DIV;
+    regs.STATUS.val = 0;
+    regs.PERIOD.val = 0;
+    if (SIM_object_is_configured(dev.obj))
+        restart_output();
+}
+

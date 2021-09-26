@@ -1,0 +1,51 @@
+=== Introduction ===
+In stereo disparity matching, the goal is to find the horizontal pixel
+shift—called disparity ($d$)—between corresponding points in a rectified left
+and right image pair. Closer objects have larger disparity; farther objects
+have smaller disparity, which lets you recover depth ($Z = \frac{f \cdot
+B}{d}$, where $f$ is focal length and $B$ is camera baseline).Block Matching
+is a local stereo-matching strategy: instead of matching single pixels (which
+are too noisy), you compare a small rectangular window (e.g., $9 \times 9$)
+around a pixel in the left image against candidate windows shifted
+horizontally along the same scanline in the right image.Sum of Absolute
+Differences (SAD) is the cost function used inside that window to measure how
+dissimilar two blocks are. Lower SAD means a closer intensity match.How SAD
+Works MathematicallyFor a window of half-size $(w_x, w_y)$ centered at $(x,
+y)$ in the left grayscale image $I_L$ and shifted by disparity $d$ in the
+right image $I_R$:$$\text{SAD}(x, y, d) = \sum_{u=-w_y}^{w_y}
+\sum_{v=-w_x}^{w_x} \left\vert{} I_L(y + u, x + v) - I_R(y + u, x + v - d)
+\right\vert{}$$You evaluate $\text{SAD}(x, y, d)$ across a search range $d \in
+[0, d_{\max} - 1]$ (assuming rectified images with horizontal offset) and pick
+the disparity that minimizes the cost (winner-take-all).Key Trade-Offs and
+Failure ModesWindow size: Small blocks preserve sharp object boundaries but
+suffer from noise and ambiguities; large blocks smooth out noise (and help on
+low-texture surfaces) but blur depth edges and fail on slanted
+surfaces.Textureless regions: Flat walls or sky have nearly identical SAD
+across all disparities, producing speckles.Occlusions & lighting differences:
+Areas visible in only one camera have no true match, and exposure differences
+between cameras inflate raw SAD unless you normalize or pre-filter first. The
+key is to take 2 colinear or epilinear images side by side and based on the
+displacement of the 2 camera using trigonometry to figure out depths of
+objects.
+
+=== Usage ===
+
+pip freeze > requirements.txt
+pip install -r requirements.txt
+
+Compile your model with HLS:
+>i++ avmmtest.cpp -march="Stratix10" --simulator "none" --fpga-only -v
+
+Add model and catalog IP to design:
+- Reset Release Intel FPGA IP
+- JTAG to Avalon Master Bridge Intel FPGA IP
+- avmm_regmap.v
+- a.prj/components/avmmtest/avmmtest.ip
+- top.v
+
+Instantiate components inside top level:
+- reset_release/reset_release_inst.v
+- jtag_avmm_bridge/jtag_avmm_bridge_inst.v
+- a.prj/components/avmm_regmap/avmm_regmap_inst.v
+- a.prj/components/avmmtest/avmmtest_inst.v
+

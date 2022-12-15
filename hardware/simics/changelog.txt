@@ -1,0 +1,59 @@
+Device Modeling Language DML 1.4
+https://intel.github.io/tsffs/simics/dml-1.4-reference-manual/index.html
+
+Simics model builder users guide
+https://intel.github.io/tsffs/simics/model-builder-user-guide/index.html
+II Device Modeling -> Overview
+
+$ cd [project]
+project$ [simics]/bin/project-setup
+project$ ./bin/project-setup --device=behavior_model
+create [project]/modules/counter_32bit/counter_32bit.dml
+create [project]/modules/counter_32bit/Makefile
+create [project]/modules/counter_32bit/test/s-counter_32bit.py
+create [project]/modules/pll_clock_gen/pll_clock_gen.dml
+create [project]/modules/pll_clock_gen/Makefile
+create [project]/modules/pll_clock_gen/test/s-pll_clock_gen.py
+create [project]/modules/pq_crypto/pq_crypto.dml
+create [project]/modules/pq_crypto/Makefile
+create [project]/modules/pq_crypto/test/s-pq_crypto.py
+create [project]/targets/pq_platform/measure_crypto.py
+create [project]/targets/pq_platform/pq_platform-setup.simics
+create [project]/targets/pq_platform/pq_platform.simics
+
+project$ make clean
+Clean of all modules
+project$ make counter_32bit pll_clock_gen pq_crypto
+=== Environment Check ===
+'/behavior_model' is up-to date
+=== Building module counter_32bit ===
+GEN     module_id.c
+DEP     module_id.d
+DML-DEP counter_32bit.dmldep
+DEP     counter_32bit-dml.d
+DMLC    counter_32bit-dml.c
+CC      counter_32bit-dml.o
+CC      module_id.o
+CCLD    counter_32bit.so
+=== Building module pll_clock_gen ===
+GEN     module_id.c
+DEP     module_id.d
+DML-DEP pll_clock_gen.dmldep
+DEP     pll_clock_gen-dml.d
+DMLC    pll_clock_gen-dml.c
+CC      pll_clock_gen-dml.o
+CC      module_id.o
+CCLD    pll_clock_gen.so
+=== Building module pq_crypto ===
+GEN     module_id.c
+DEP     module_id.d
+DML-DEP pq_crypto.dmldep
+DEP     pq_crypto-dml.d
+DMLC    pq_crypto-dml.c
+CC      pq_crypto-dml.o
+CC      module_id.o
+CCLD    pq_crypto.so
+project$ ./simics targets/pq_platform/pq_platform.simics
+
+simics> phys_mem.read 0x1000 -l
+

@@ -1,0 +1,57 @@
+# Shared setup for the combined platform (no continuous run).
+# Instantiates counter_32bit, pll_clock_gen and pq_crypto.
+
+load-module counter_32bit
+load-module pll_clock_gen
+load-module pq_crypto
+
+@clock = SIM_create_object("clock", "clock", [["freq_mhz", 1000]])
+
+@counter = SIM_create_object("counter_32bit", "counter", [])
+
+@pll = SIM_create_object(
+    "pll_clock_gen",
+    "pll",
+    [
+        ["queue", conf.clock],
+        ["ref_freq_hz", 1.0e9],
+        ["clk_out", [conf.counter, "clk"]],
+    ],
+)
+
+@crypto = SIM_create_object(
+    "pq_crypto",
+    "crypto",
+    [
+        ["queue", conf.clock],
+        # Estimate latency: replace for real ML-DSA/ML-KEM op.
+        # 100000 cycles @ 1 GHz ~ 100 us ~ 100 COUNT ticks at 1 MHz PLL.
+        ["latency_cycles", 100000],
+    ]
+)
+
+# 1 GHz ref / OUT_DIV = 1000 -> 1 MHz PLL -> +1 COUNT per microsecond (continuous).
+@conf.pll.bank.regs.REF_DIV = 1
+@conf.pll.bank.regs.FB_DIV = 1
+@conf.pll.bank.regs.OUT_DIV = 1000
+@conf.pll.bank.regs.CTRL = 1
+
+@conf.counter.bank.regs.CTRL = 1
+@conf.crypto.bank.regs.IRQ_ENABLE = 1
+
+# Optional MMIO map for a fuller platform:
+# @conf.phys_mem.map += [
+#     [0x10000000, conf.crypto.bank.regs, 0, 0, 0x100],
+#     [0x10010000, conf.crypto.bank.sram, 0, 0, 0x4000],
+# ]
+
+run-python-file "targets/pq_platform/measure_crypto.py"
+
+@print("")
+@print("=== pq_platform objects ready ===")
+@print("  clock=%s  pll=%s (PERIOD=%u)  counter=%s  crypto=%s"
+      % (conf.clock.name, conf.pll.name, int(conf.pll.bank.regs.PERIOD), conf.counter.name, conf.crypto.name))
+@print("  measure: @measure_all()  @measure_kem_keygen(768)  @measure_dsa_sign(65)")
+@print("  COUNT delta ~ microseconds (1 MHz PLL @ 1 GHz sim clock)")
+@print("")
+

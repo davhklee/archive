@@ -1,0 +1,457 @@
+/*
+Behavioral Simics skeleton for an interrupt-driven ML-DSA / ML-KEM
+crypto accelerator with a programmed SRAM datapath.
+
+This model implements the register / SRAM / IRQ interface only.
+Cryptographic payloads are intentionally left to run_operation() callback.
+
+Address map (two seperate mappable banks):
+    bank regs - control / status / descriptors (0x000-0x03F)
+    bank sram - shared input/output scratchpad (16KB)
+
+Typical software flow:
+1. Write message / keys / ciphertext into sram at IN_OFF
+2. Program OPCODE, PARAM, IN_OFF, IN_LEN, OUT_OFF
+3. Set IRQ_ENABLE as needed; write CTRL.START = 1
+4. Wait for IRQ (or poll STATUS.DONE)
+5. Read result from sram at OUT_OFF (OUT_LEN updated by HW)
+6. W1C IRQ_STATUS to clear; optionally lower IRQ line
+*/
+
+dml 1.4;
+
+device pq_crypto;
+
+param desc = "ML-DSA / ML-KEM crypto accelerator";
+param documentation =
+    "Interrupt-driven post-quantum crypto IP skeleton. Control via bank "
+  + "regs; bulk input/output via bank sram. Operations complete after a "
+  + "configurable cycle latency and raise irq when enabled. Crypto math "
+  + "intentionally left to run_operation() callback";
+
+import "utility.dml";
+import "simics/devs/signal.dml";
+
+/// 16KB shared scratchpad (enough for ML-DSA-87 sized buffers).
+constant SRAM_BYTES = 0x4000;
+constant SRAM_WORDS = SRAM_BYTES / 4;
+
+/// Default latency in simulation cycles.
+constant DEFAULT_LATENCY_CYCLES = 1000;
+
+/// Register VERSION: major.minor in 16.16
+constant VERSION_VALUE = 0x00010000;
+
+// Opcodes (write to OPCODE)
+constant OP_NOP           = 0x00;
+constant OP_KEM_KEYGEN    = 0x10;
+constant OP_KEM_ENCAPS    = 0x11;
+constant OP_KEM_DECAPS    = 0x12;
+constant OP_DSA_KEYGEN    = 0x20;
+constant OP_DSA_SIGN      = 0x21;
+constant OP_DSA_VERIFY    = 0x22;
+
+// PARAM encodings (parameter set)
+// ML-KEM: 512 / 768 / 1024
+// ML-DSA: 44 / 65 / 87
+
+/// Optional wall-clock / CPU queue for completion events.
+attribute latency_cycles is uint64_attr {
+    param documentation =
+        "Estimate operation latency in simulation cycles before DONE/IRQ.";
+    param initiate_val = DEFAULT_LATENCY_CYCLES;
+}
+
+connect irq {
+    param documentation =
+        "Active-high interrupt output. Raised when STATUS.DONE (or ERROR) "
+      + "is set and the corresponding IRQ_ENABLE bit is set. Software "
+      + "should W1C IRQ_STATUS; the model lowers the line when no enabled "
+      + "sources remain pending.";
+    param configuration = "optional";
+    interface signal;
+}
+
+saved uint64 irq_line_high = 0;
+
+// Control / status register bank
+bank regs {
+    param register_size = 4;
+    param overlapping = true;
+
+    /// CTRL - pulse/level control
+    register CTRL size 4 @ 0x00 is write {
+        param documentation =
+            "[0] START (W1P): launch OPCODE using current descriptors. "
+            "[1] ABORT (W1P): cancel in-flight op. "
+          + "[2] SOFT_RST (W1P): reset engine state (keeps SRAM).";
+
+        method write(uint64 value) {
+            if ((value & 0x4) != 0)
+                soft_reset_engine();
+            if ((value & 0x2) != 0)
+                abort_operation();
+            if ((value & 0x1) != 0)
+                start_operation();
+            // CTRL does not retain pulse bits
+            this.val = 0;
+        }
+
+        field START    @ [0];
+        field ABORT    @ [1];
+        field SOFT_RST @ [2];
+    }
+
+    /// STATUS - live engine state (RO aside from side-effects elsewhere)
+    register STATUS size 4 @ 0x04 is (read, write) {
+        param documentation =
+            "[0] BUSY - operation in progress. "
+            "[1] DONE - last op finished (also mirrored in IRQ_STATUS). "
+            "[2] ERROR - last op failed (see ERROR_CODE). "
+          + "[3] IDLE - synonym for !BUSY (RO convenience).";
+
+        field BUSY    @ [0];
+        field DONE    @ [1];
+        field ERROR   @ [2];
+        field IDLE    @ [3];
+
+        method write(uint64 value) {
+            // Read-only from software
+        }
+
+        method read() -> (uint64) {
+            local uint64 v = this.val & 0x7;
+            if ((v & 0x1) == 0)
+                v = v | 0x8;  // IDLE when not BUSY
+            return v;
+        }
+    }
+
+    /// IRQ_STATUS - sticky, write-1-to-clear
+    register IRQ_STATUS size 4 @ 0x08 is write {
+        param documentation =
+            "[0] DONE_IRQ - completion interrupt sticky. "
+          + "[1] ERROR_IRQ - error interrupt sticky. W1C.";
+
+        field DONE_IRQ     @ [0];
+        field ERROR_IRQ    @ [1];
+
+        method write(uint64 value) {
+            this.val = this.val & ~value;
+            update_irq_line();
+        }
+    }
+
+    /// IRQ_ENABLE - mask for irq output
+    register IRQ_ENABLE size 4 @ 0x0C is write {
+        param documentation =
+            "[0] DONE_EN - enable DONE interrupt. "
+          + "[1] ERROR_EN - enable ERROR interrupt.";
+
+        field DONE_EN     @ [0];
+        field ERROR_EN    @ [1];
+
+        method write(uint64 value) {
+            this.val = value & 0x3;
+            update_irq_line();
+        }
+    }
+
+    /// OPCODE - operation select
+    register OPCODE size 4 @ 0x10 {
+        param documentation =
+            "0x00 NOP; "
+            "0x10 KEM_KEYGEN; 0x11 KEM_ENCAPS; 0x12 KEM_DECAPS; "
+          + "0x20 DSA_KEYGEN; 0x21 DSA_SIGN; 0x22 DSA_VERIFY.";
+    }
+
+    /// PARAM - NIST parameter set
+    register PARAM size 4 @ 0x14 is write {
+        param documentation =
+            "ML-KEM: 512, 768 or 1024, ML-DSA: 44, 65 or 87.";
+    }
+
+    /// IN_OFF - byte offset into bank sram for input
+    register IN_OFF size 4 @ 0x18 {
+        param documentation = "Input buffer byte offset within sram (0 .. SRAM_BYTES-1).";
+    }
+
+    /// IN_LEN - input length in bytes
+    register IN_LEN size 4 @ 0x1C is write {
+        param documentation = "Number of valid input bytes at IN_OFF.";
+    }
+
+    /// OUT_OFF - byte offset into bank sram for output
+    register OUT_OFF size 4 @ 0x20 is write {
+        param documentation = "Output buffer byte offset within sram.";
+    }
+
+    /// OUT_LEN - output length in bytes (HW updates on completion)
+    register OUT_LEN size 4 @ 0x24 {
+        param documentation =
+            "Software may program expected max length; on DONE the model "
+          + "writes the produced length.";
+    }
+
+    /// ERROR_CODE - sticky error detail when STATUS.ERROR
+    register ERROR_CODE size 4 @ 0x28 is write {
+        param documentation =
+            "0=OK; 1=busy; 2=bad opcode; 3=bad param; 4=range "
+          + "(IN/OUT outside sram); 5=aborted. RO from software.";
+
+        method write(uint64 value) {
+        }
+    }
+
+    /// CAPS - feature bitmap (RO)
+    register CAPS size 4 @ 0x2C is write {
+        param documentation =
+            "[0] ML_KEM; [1] ML_DSA; [8] IRQ; [9] SRAM. RO.";
+        param init_val = 0x303;  // KEM|DSA|IRQ|SRAM
+
+        method write(uint64 value) {
+        }
+    }
+
+    /// VERSION - IP version (RO)
+    register VERSION size 4 @ 0x30 is write {
+        param documentation = "16.16 major.minor version identifier.";
+        param init_val = VERSION_VALUE;
+
+        method write(uint64 value) {
+        }
+    }
+
+    /// SCRATCH - free RW register for driver experiments
+    register SCRATCH size 4 @ 0x34;
+}
+
+// Shared SRAM bank (programmed I/O buffers)
+bank sram {
+    param register_size = 4;
+    param overlapping = true;
+    param documentation =
+        "16KB little-endian scratchpad. Software places inputs at IN_OFF "
+      + "and reads outputs from OUT_OFF after DONE.";
+
+    register word[i < SRAM_WORDS] size 4 @ 0x0 + i * 4;
+}
+
+// Completion event
+event op_done is simple_cycle_event {
+    method event() {
+        complete_operation(false);
+    }
+}
+
+// Engine helpers
+method soft_reset_engine() {
+    op_done.remove();
+    regs.STATUS.val = 0;
+    regs.IRQ_STATUS.val = 0;
+    regs.ERROR_CODE.val = 0;
+    regs.OUT_LEN.val = 0;
+    update_irq_line();
+    log info, 2: "pq_crypto soft reset";
+}
+
+method abort_operation() {
+    if ((regs.STATUS.val & 0x1) == 0)
+        return;
+    op_done.remove();
+    complete_operation(true);
+}
+
+method range_ok(uint64 off, uint64 len) -> (bool) {
+    if (len == 0)
+        return true;
+    if (off >= SRAM_BYTES)
+        return false;
+    if (len > SRAM_BYTES)
+        return false;
+    if (off + len > SRAM_BYTES)
+        return false;
+    return true;
+}
+
+method validate_descriptors() -> (uint64) {
+    // Returns ERROR_CODE (0 = OK)
+    local uint64 op = regs.OPCODE.val;
+    local uint64 p = regs.PARAM.val;
+
+    if (op != OP_NOP
+        && op != OP_KEM_KEYGEN && op != OP_KEM_ENCAPS && op != OP_KEM_DECAPS
+        && op != OP_DSA_KEYGEN && op != OP_DSA_SIGN && op != OP_DSA_VERIFY)
+        return 2;
+
+    if (op == OP_KEM_KEYGEN || op == OP_KEM_ENCAPS || op == OP_KEM_DECAPS) {
+        if (p != 512 && p != 768 && p != 1024)
+            return 3;
+    }
+
+    if (op == OP_DSA_KEYGEN || op == OP_DSA_SIGN || op == OP_DSA_VERIFY) {
+        if (p != 44 && p != 65 && p != 87)
+            return 3;
+    }
+
+    if (!range_ok(regs.IN_OFF.val, regs.IN_LEN.val))
+        return 4;
+
+    // OUT_LEN may be 0 at start; only check OUT_OFF in range
+    if (regs.OUT_OFF.val >= SRAM_BYTES)
+        return 4;
+
+    return 0;
+}
+
+method start_operation() {
+    if ((regs.STATUS.val & 0x1) != 0) {
+        regs.ERROR_CODE.val = 1;
+        log info, 2: "START ignored: busy";
+        return;
+    }
+
+    local uint64 err = validate_descriptors();
+    if (err != 0) {
+        regs.STATUS.val = 0x4;  //ERROR
+        regs.ERROR_CODE.val = err;
+        regs.IRQ_STATUS.val = regs.IRQ_STATUS.val | 0x2;
+        update_irq_line();
+        log info, 2: "START rejected: error_code=%u", err;
+        return;
+    }
+
+    if (regs.OPCODE.val == OP_NOP) {
+        regs.STATUS.val = 0x2;  //DONE
+        regs.ERROR_CODE.val = 0;
+        regs.OUT_LEN.val = 0;
+        regs.IRQ_STATUS.val = regs.IRQ_STATUS.val | 0x1;
+        update_irq_line();
+        return;
+    }
+
+    regs.STATUS.val = 0x1;    //BUSY
+    regs.ERROR_CODE.val = 0;
+    // Clear prior DONE/ERROR stickies for a fresh run
+    regs.IRQ_STATUS.val = regs.IRQ_STATUS.val & ~0x3;
+    update_irq_line();
+
+    local uint64 lat = latency_cycles.val;
+    if (lat < 1)
+        lat = 1;
+    op_done.post(lat);
+    log info, 2: "START op=0x%x param=%u in=[%u+%u) out_off=%u latency=%u",
+        regs.OPCODE.val, regs.PARAM.val,
+        regs.IN_OFF.val, regs.IN_LEN.val,
+        regs.OUT_OFF.val, lat;
+}
+
+method complete_operation(bool aborted) {
+    regs.STATUS.val = regs.STATUS.val & ~0x1;  // clear BUSY
+
+    if (aborted) {
+        regs.STATUS.val = 0x4;  //ERROR
+        regs.ERROR_CODE.val = 5;
+        regs.IRQ_STATUS.val = regs.IRQ_STATUS.val | 0x2;
+        update_irq_line();
+        log info, 2: "op aborted";
+        return;
+    }
+
+    run_operation();
+
+    regs.STATUS.val = 0x2;  //DONE
+    regs.IRQ_STATUS.val = regs.IRQ_STATUS.val | 0x1;
+    update_irq_line();
+    log info, 2: "op done: out_len=%u", regs.OUT_LEN.val;
+}
+
+/// Reads IN_* descriptors and writes OUT_LEN and may mutate sram.word[].
+/// OUT_LEN based on OPCODE/PARAM so drivers can exercise the interface.
+method run_operation() {
+    local uint64 op = regs.OPCODE.val;
+    local uint64 p = regs.PARAM.val;
+    local uint64 out_len = 0;
+
+    if (op == OP_KEM_KEYGEN) {
+        if (p == 512)
+            out_len = 64;
+        else if (p == 768)
+            out_len = 96;
+        else
+            out_len = 128;
+    } else if (op == OP_KEM_ENCAPS) {
+        if (p == 512)
+            out_len = 32;
+        else if (p == 768)
+            out_len = 48;
+        else
+            out_len = 64;
+    } else if (op == OP_KEM_DECAPS) {
+        out_len = 32;
+    } else if (op == OP_DSA_KEYGEN) {
+        if (p == 44)
+            out_len = 64;
+        else if (p == 65)
+            out_len = 96;
+        else
+            out_len = 128;
+    } else if (op == OP_DSA_SIGN) {
+        if (p == 44)
+            out_len = 128;
+        else if (p == 65)
+            out_len = 192;
+        else
+            out_len = 256;
+    } else if (op == OP_DSA_VERIFY) {
+        out_len = 4; // write a 32-bit verify result word
+    } else {
+        out_len = 0;
+    }
+
+    // Clamp to remaining SRAM from OUT_OFF
+    if (regs.OUT_OFF.val + out_len > SRAM_BYTES)
+        out_len = SRAM_BYTES - regs.OUT_OFF.val;
+
+    regs.OUT_LEN.val = out_len;
+
+    // Optional: poke a recognizable stub pattern at OUT_OFF (first word)
+    if (out_len >= 4) {
+        local uint64 wi = regs.OUT_OFF.val / 4;
+        if (wi < SRAM_WORDS)
+            sram.word[wi].val = 0xC0DEC0DE ^ op ^ (p << 16);
+    }
+
+    log info, 3: "run_operation callback: op=0x%x param=%u -> out_len=%u", op, p, out_len;
+}
+
+method update_irq_line() {
+    local bool want =
+        (((regs.IRQ_STATUS.val & 0x1) != 0) && ((regs.IRQ_ENABLE.val & 0x1) != 0))
+     || (((regs.IRQ_STATUS.val & 0x2) != 0) && ((regs.IRQ_ENABLE.val & 0x2) != 0));
+
+    if (want && irq_line_high == 0) {
+        irq_line_high = 1;
+        if (irq.obj != NULL && SIM_object_is_configured(dev.obj))
+            irq.signal.signal_raise();
+    } else if (!want && irq_line_high != 0) {
+        irq_line_high = 0;
+        if (irq.obj != NULL && SIM_object_is_configured(dev.obj))
+            irq.signal.signal_lower();
+    }
+}
+
+method soft_reset() {
+    default();
+    soft_reset_engine();
+    regs.IRQ_ENABLE.val = 0x1;
+    regs.OPCODE.val = 0;
+    regs.PARAM.val = 0;
+    regs.IN_OFF.val = 0;
+    regs.IN_LEN.val = 0;
+    regs.OUT_OFF.val = 0;
+    regs.OUT_LEN.val = 0;
+    regs.CAPS.val = 0x303;
+    regs.VERSION.val = VERSION_VALUE;
+}
+

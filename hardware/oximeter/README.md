@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://davhklee.github.com/archive/hardware/oximeter/logo.jpg" alt="Project Logo" width="120" height="120" />
+  <img src="https://davhklee.github.io/archive/hardware/oximeter/logo.jpg" alt="Project Logo" width="120" height="120" />
   <h1>Project Name</h1>
   <p><strong>A concise, one-sentence value proposition describing what your project does.</strong></p>
 

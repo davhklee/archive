@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://davhklee.github.io/archive/hardware/oximeter/logo.jpg" alt="Pulse Oximeter Project Logo" width="256" height="256" />
+  <img src="https://davhklee.github.io/archive/hardware/oximeter/logo.jpg" alt="Pulse Oximeter Project Logo" width="128" height="128" />
   <h1>USB-Enabled Clinical-Grade Pulse Oximeter</h1>
   <p><strong>A non-invasive, high-precision optical biometric device engineered to continuously monitor arterial oxygen saturation ($SpO_2$) and heart rate with real-time USB telemetry.</strong></p>
 
@@ -71,20 +71,26 @@ Designed to match the core clinical metrics of Tier-1 hospital devices (such as 
 ## Hardware Architecture & PCB Fabrication
 
 ### 1. Analog Simulation (TI TINA SPICE)
-Before hardware assembly, the entire analog signal chain was modeled and simulated using **Texas Instruments TINA SPICE** to verify phase margin, slew rate, noise floor, and filter roll-off:
+Before hardware assembly, the entire analog signal chain was modeled and simulated using **Texas Instruments TINA SPICE** to verify phase margin, slew rate, noise floor, and filter roll-off:\
+   <img src="https://davhklee.github.io/archive/hardware/oximeter/simulation.gif" alt="Pulse Oximeter Project" width="256" height="256" />
 * **LED Driver & Timing Subsystem:** A $555$-based precision timing generator ($1\text{ kHz}$ repetition rate, $50\text{ }\mu\text{s}$ duty cycle) drives n-channel enhancement-mode MOSFET switches and constant-current op-amp sources to deliver stable peak optical power without thermal drift.
 * **Transimpedance & Demodulation Stage:** High-input-impedance FET op-amps convert reverse-biased photodiode nano-currents into proportional voltages ($V_o = -I \cdot R_L$), routed into synchronized FET Sample-and-Hold circuits for Red and NIR channel separation.
 * **Filtering & Amplification:** Active $0.5\text{ Hz} - 5\text{ Hz}$ band-pass filters strip the $2\text{ V}$ DC offset and high-frequency ambient/switching noise, isolating the cardiac waveform ($30 - 300\text{ BPM}$) for final-stage amplification prior to ADC sampling.
 
 ### 2. Digital & USB Subsystem (Microchip PIC18F14K50)
-Based on the **Microchip Low Pin Count USB Development Kit** architecture (see `devkit.pdf`), the digital core is built around the 20-pin **PIC18F14K50** flash microcontroller:
+Based on the **Microchip Low Pin Count USB Development Kit** architecture (see `devkit.pdf`), the digital core is built around the 20-pin **PIC18F14K50** flash microcontroller:\
+   <img src="https://davhklee.github.io/archive/hardware/oximeter/bom.gif" alt="Pulse Oximeter Project" width="256" height="256" />
+   <img src="https://davhklee.github.io/archive/hardware/oximeter/devkit_jumper.gif" alt="Pulse Oximeter Project" width="256" height="256" />
 * **Clocking:** External $12.000\text{ MHz}$ crystal oscillator with internal $4\times$ PLL generating a $48\text{ MHz}$ system clock required for USB 2.0 Full-Speed ($12\text{ Mbps}$) operation.
 * **Data Acquisition:** 10-bit Analog-to-Digital Converter (ADC) channels sample the conditioned Red and NIR AC waveforms alongside AGC feedback states.
 * **USB Interface (`tyco_usbconn.pdf`):** Utilizes a right-angle surface-mount **Tyco USB Mini-B 5-position receptacle** (`J1`) routing differential `D+` (RA0) and `D-` (RA1) lines with impedance-controlled traces and $V_{BUS}$ power management (`J14` / `VUSB` $0.47\text{ }\mu\text{F}$ regulator decoupling).
 
 ### 3. Custom Homebrew PCB Fabrication
 The Printed Circuit Board was engineered and manufactured from scratch using a manual, high-precision chemical etching workflow:
-1. **Manual Schematic-to-PCB Layout:** Hand-routed single/double-sided layout separating sensitive high-impedance analog photodiode traces from high-speed $48\text{ MHz}$ digital clock and $12\text{ Mbps}$ USB differential pairs to preserve signal integrity and minimize ground bounce.
+1. **Manual Schematic-to-PCB Layout:** Hand-routed single/double-sided layout separating sensitive high-impedance analog photodiode traces from high-speed $48\text{ MHz}$ digital clock and $12\text{ Mbps}$ USB differential pairs to preserve signal integrity and minimize ground bounce.\
+   <img src="https://davhklee.github.io/archive/hardware/oximeter/design.gif" alt="Pulse Oximeter Project" width="256" height="256" />
+   <img src="https://davhklee.github.io/archive/hardware/oximeter/schematic.gif" alt="Pulse Oximeter Project" width="256" height="256" />
+   <img src="https://davhklee.github.io/archive/hardware/oximeter/pcb.jpg" alt="Pulse Oximeter Project" width="256" height="256" />
 2. **Photolithographic / Toner Transfer:** High-resolution circuit traces printed onto transfer media and thermally bonded onto bare copper-clad laminate board.
 3. **Ferric Chloride ($\text{FeCl}_3$) Chemical Etching:** Submerged in a temperature-controlled Ferric Chloride ($\text{FeCl}_3$) bath to etch away exposed copper, followed by tinning, precision micro-drilling, and hand-soldering of SMD and DIP components.
 
@@ -101,7 +107,9 @@ Developed in **MPLAB IDE** using the **MPLAB C18 Compiler** and **Microchip Full
 
 ## Verification & Testing
 
-Following prototype assembly and firmware flashing, full-system signal integrity and optical performance were validated using a **portable $1\text{ GHz}$ ($1\text{ Gbps}$ sampling) digital storage oscilloscope**:
+Following prototype assembly and firmware flashing, full-system signal integrity and optical performance were validated using a **portable $1\text{ GHz}$ ($1\text{ Gbps}$ sampling) LogicPort digital oscilloscope**:\
+   <img src="https://davhklee.github.io/archive/hardware/oximeter/prototype.jpg" alt="Pulse Oximeter Project" width="256" height="256" />
+   <img src="https://davhklee.github.io/archive/hardware/oximeter/scope.jpg" alt="Pulse Oximeter Project" width="256" height="256" />
 * **Timing & Crosstalk Verification:** Verified $50\text{ }\mu\text{s}$ LED excitation pulses at $1\text{ kHz}$ with clean $500\text{ }\mu\text{s}$ inter-channel separation and zero sample-and-hold aperture droop.
 * **PPG Waveform & Dicrotic Notch Capture:** Confirmed clean analog extraction of the cardiac-synchronous arterial pulse wave, clearly resolving the systolic peak and secondary **dicrotic notch** prior to ADC digitization.
 * **USB Eye & Differential Integrity:** Inspected `D+` / `D-` Full-Speed ($12\text{ Mbps}$) differential transitions and $V_{BUS}$ rail stability under peak LED pulsed current draw.
@@ -118,8 +126,8 @@ Following prototype assembly and firmware flashing, full-system signal integrity
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/your-username/usb-pulse-oximeter.git
-   cd usb-pulse-oximeter
+   git clone https://github.com/davhklee/pulse-oximeter.git
+   cd pulse-oximeter
    ```
 
 2. **Compile the Firmware**
